@@ -1,3 +1,5 @@
+import { toast } from "./util.js";
+
 const LEGACY_TOKEN_KEY = "cardly.token";
 const SESSION_KEY = "cardly.session";
 const REQUEST_TIMEOUT_MS = 20000;
@@ -100,8 +102,16 @@ async function request(path, options = {}) {
   return data || {};
 }
 
-export function signup({ name, email, password }) {
-  return request("/api/auth/signup", { method: "POST", auth: false, body: { name, email, password } });
+export function signup({ name, email, password, website = "", turnstileToken = "" }) {
+  return request("/api/auth/signup", {
+    method: "POST",
+    auth: false,
+    body: { name, email, password, website, turnstileToken }
+  });
+}
+
+export function fetchConfig() {
+  return request("/api/config", { auth: false });
 }
 
 export function login({ email, password }) {
@@ -146,6 +156,11 @@ export async function flushRemoteSave() {
     await saveRemoteState(state);
   } catch (error) {
     if (error && error.status === 401) return;
+    if (error && (error.status === 400 || error.status === 413)) {
+      // Retrying cannot help: the server rejected this data. Tell the user once.
+      toast(error.message, "err", 8000);
+      return;
+    }
     console.warn("Could not save to the server:", error.message);
     if (!pendingState) {
       pendingState = state;

@@ -3,8 +3,10 @@ import http from "node:http";
 import path from "node:path";
 import { hashPassword, verifyPassword } from "./auth.js";
 import { clientIp, hit } from "./rate-limit.js";
-import { applySecurityHeaders, cspForHtml } from "./security.js";
+import { applySecurityHeaders, cspForHtml, turnstileEnabled } from "./security.js";
+import { MAX_SIGNUPS_PER_DAY, MAX_STATE_BYTES, validateStateLimits } from "./limits.js";
 import {
+  countRecentSignups,
   createSession,
   createUser,
   deleteSession,
@@ -22,7 +24,6 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "0.0.0.0";
 const ROOT = path.resolve(import.meta.dirname, "..");
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
-const MAX_STATE_BYTES = 20 * 1024 * 1024;
 const AUTH_BODY_BYTES = 16 * 1024;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DUMMY_SALT = "00000000000000000000000000000000";
@@ -76,11 +77,14 @@ function readBody(req, limit = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooBig = false;
     req.on("data", (chunk) => {
+      if (tooBig) return; // discard the rest; the socket closes after our 413 reply
       size += chunk.length;
       if (size > limit) {
+        tooBig = true;
+        chunks.length = 0;
         reject(Object.assign(new Error("Request body is too large"), { status: 413 }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
@@ -188,6 +192,27 @@ function isPlainState(value) {
   return true;
 }
 
+async function verifyTurnstile(token, ip) {
+  if (!token || typeof token !== "string" || token.length > 2048) return false;
+  try {
+    const form = new URLSearchParams({
+      secret: process.env.TURNSTILE_SECRET_KEY,
+      response: token,
+      remoteip: ip
+    });
+    const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(8000)
+    });
+    const data = await response.json();
+    return data.success === true;
+  } catch (error) {
+    console.error("Turnstile verification failed:", error.message);
+    return false;
+  }
+}
+
 async function handleApi(req, res, url) {
   const { method } = req;
   const route = url.pathname;
@@ -209,8 +234,13 @@ async function handleApi(req, res, url) {
     return true;
   }
 
+  if (route === "/api/config" && method === "GET") {
+    sendJson(res, 200, { turnstileSiteKey: turnstileEnabled() ? process.env.TURNSTILE_SITE_KEY : "" });
+    return true;
+  }
+
   if (route === "/api/auth/signup" && method === "POST") {
-    const authLimit = hit(`auth:signup:${ip}`, 10, 15 * 60 * 1000);
+    const authLimit = hit(`auth:signup:${ip}`, 5, 60 * 60 * 1000);
     if (!authLimit.allowed) {
       rateLimited(res, authLimit.retryAfter);
       return true;
@@ -219,6 +249,19 @@ async function handleApi(req, res, url) {
     const input = validateCredentials(body, { signup: true });
     if (input.error) {
       fail(res, 400, input.error);
+      return true;
+    }
+    // Anti-bot: hidden honeypot field, then CAPTCHA (when configured), then a daily cap.
+    if (body.website) {
+      fail(res, 400, "Could not create the account");
+      return true;
+    }
+    if (turnstileEnabled() && !(await verifyTurnstile(body.turnstileToken, ip))) {
+      fail(res, 400, "Please complete the human check and try again");
+      return true;
+    }
+    if (MAX_SIGNUPS_PER_DAY > 0 && (await countRecentSignups()) >= MAX_SIGNUPS_PER_DAY) {
+      fail(res, 503, "Sign-ups are temporarily paused. Please try again later.");
       return true;
     }
     if (await findUserByEmail(input.email)) {
@@ -302,9 +345,14 @@ async function handleApi(req, res, url) {
       rateLimited(res, saveLimit.retryAfter);
       return true;
     }
-    const body = await readJson(req, MAX_STATE_BYTES);
+    const body = await readJson(req, MAX_STATE_BYTES + 4096);
     if (!isPlainState(body.state)) {
       fail(res, 400, "A valid state object is required");
+      return true;
+    }
+    const limitError = validateStateLimits(body.state);
+    if (limitError) {
+      fail(res, 413, limitError);
       return true;
     }
     let encoded;
@@ -315,7 +363,7 @@ async function handleApi(req, res, url) {
       return true;
     }
     if (Buffer.byteLength(encoded) > MAX_STATE_BYTES) {
-      fail(res, 413, "State is too large to save");
+      fail(res, 413, `Your library is too large to save (limit ${Math.round(MAX_STATE_BYTES / 1048576)} MB). Remove some images or audio.`);
       return true;
     }
     const updated = await updateUserState(user.id, body.state);
@@ -396,6 +444,7 @@ const server = http.createServer(async (req, res) => {
   } catch (error) {
     const status = error.status || 500;
     if (status >= 500) console.error(error);
+    if (status === 413) res.setHeader("Connection", "close");
     if (!res.headersSent) fail(res, status, status >= 500 ? "Internal server error" : error.message);
     else res.end();
   }

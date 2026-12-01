@@ -382,6 +382,10 @@ export async function findUserByEmail(email) {
   return prisma.user.findUnique({ where: { email: value } });
 }
 
+export async function countRecentSignups(sinceMs = 24 * 60 * 60 * 1000) {
+  return prisma.user.count({ where: { createdAt: { gte: new Date(Date.now() - sinceMs) } } });
+}
+
 export async function findUserById(id) {
   if (!id) return null;
   return prisma.user.findUnique({ where: { id } });

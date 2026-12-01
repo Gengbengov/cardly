@@ -4,6 +4,7 @@ import { applyRemoteState, resetAll } from "../store.js";
 import {
   getSession,
   isAuthenticated,
+  fetchConfig,
   login as apiLogin,
   logout as apiLogout,
   saveAuth,
@@ -41,6 +42,7 @@ export function renderAuth(route) {
             <label for="auth-password">Password</label>
             <input class="input" id="auth-password" name="password" type="password" autocomplete="${isSignup ? "new-password" : "current-password"}" placeholder="${isSignup ? "At least 8 characters" : "Your password"}" minlength="${isSignup ? 8 : 1}" maxlength="128" required>
           </div>
+          ${isSignup ? `<div aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden"><label for="auth-website">Website</label><input id="auth-website" name="website" tabindex="-1" autocomplete="off"></div><div id="turnstile-box" style="margin:4px 0 10px"></div>` : ""}
           <button class="btn btn-primary btn-block" type="submit">${isSignup ? "Sign up free" : "Log in"}</button>
         </form>
         <p class="auth-note">${signedIn ? `Signed in as <b>${esc((session && (session.name || session.email)) || "your account")}</b>. ` : ""}Your account and sets are saved on the Cardly server.</p>
@@ -64,6 +66,41 @@ export function renderAuth(route) {
         });
       }
       if (!form) return null;
+
+      // Optional human check (Cloudflare Turnstile), enabled by the server config.
+      let turnstileToken = "";
+      let turnstileWidget = null;
+      const resetCaptcha = () => {
+        turnstileToken = "";
+        if (turnstileWidget !== null && window.turnstile) window.turnstile.reset(turnstileWidget);
+      };
+      const box = root.querySelector("#turnstile-box");
+      if (isSignup && box) {
+        fetchConfig()
+          .then((config) => {
+            if (!config.turnstileSiteKey) return;
+            const render = () => {
+              if (!window.turnstile || !box.isConnected) return;
+              box.dataset.required = "1";
+              turnstileWidget = window.turnstile.render(box, {
+                sitekey: config.turnstileSiteKey,
+                callback: (token) => { turnstileToken = token; },
+                "expired-callback": () => { turnstileToken = ""; },
+                "error-callback": () => { turnstileToken = ""; }
+              });
+            };
+            if (window.turnstile) {
+              render();
+              return;
+            }
+            const script = document.createElement("script");
+            script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+            script.async = true;
+            script.onload = render;
+            document.head.appendChild(script);
+          })
+          .catch(() => void 0);
+      }
 
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -89,12 +126,22 @@ export function renderAuth(route) {
           passwordInput.focus();
           return;
         }
+        if (isSignup && box && box.dataset.required === "1" && !turnstileToken) {
+          toast("Please complete the human check", "err");
+          return;
+        }
         const label = submit.textContent;
         submit.disabled = true;
         submit.textContent = isSignup ? "Creating account…" : "Logging in…";
         try {
           const result = isSignup
-            ? await apiSignup({ name, email, password })
+            ? await apiSignup({
+                name,
+                email,
+                password,
+                website: (form.querySelector("#auth-website") || {}).value || "",
+                turnstileToken
+              })
             : await apiLogin({ email, password });
           saveAuth(result);
           applyRemoteState(result.state);
@@ -102,6 +149,7 @@ export function renderAuth(route) {
           window.location.hash = "#/my-library";
         } catch (error) {
           toast(error.message || "Could not reach the server", "err", 4500);
+          if (isSignup) resetCaptcha();
         } finally {
           submit.disabled = false;
           submit.textContent = label;

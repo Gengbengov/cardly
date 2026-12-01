@@ -16,6 +16,25 @@ const CSP_SOURCES = [
   "worker-src 'self'"
 ];
 
+const TURNSTILE_HOST = "https://challenges.cloudflare.com";
+
+export function turnstileEnabled() {
+  return Boolean(process.env.TURNSTILE_SITE_KEY && process.env.TURNSTILE_SECRET_KEY);
+}
+
+function sources(scriptExtra = "") {
+  const on = turnstileEnabled();
+  const list = CSP_SOURCES.map((source) => {
+    if (source.startsWith("script-src ")) {
+      return [source, scriptExtra, on ? TURNSTILE_HOST : ""].filter(Boolean).join(" ");
+    }
+    if (on && source.startsWith("connect-src ")) return `${source} ${TURNSTILE_HOST}`;
+    return source;
+  });
+  if (on) list.push(`frame-src ${TURNSTILE_HOST}`);
+  return list;
+}
+
 function inlineScriptHashes(html) {
   const hashes = [];
   const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
@@ -31,17 +50,11 @@ function inlineScriptHashes(html) {
 }
 
 export function cspForHtml(html) {
-  const hashes = inlineScriptHashes(html);
-  const scriptSrc = hashes.length
-    ? `script-src 'self' ${hashes.join(" ")}`
-    : "script-src 'self'";
-  return CSP_SOURCES.map((source) =>
-    source.startsWith("script-src ") ? scriptSrc : source
-  ).join("; ");
+  return sources(inlineScriptHashes(html).join(" ")).join("; ");
 }
 
 export function applySecurityHeaders(res, { secure = false } = {}) {
-  res.setHeader("Content-Security-Policy", CSP_SOURCES.join("; "));
+  res.setHeader("Content-Security-Policy", sources().join("; "));
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
