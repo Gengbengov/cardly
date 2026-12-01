@@ -59,12 +59,14 @@ async function assembleState(user) {
     for (const term of set.terms) termClientByDb.set(term.dbId, term.clientId);
   }
 
-  const progress = {};
+  // Keys here are client-chosen ids. Use prototype-less objects so an id such as
+  // "__proto__" or "toString" can never reach Object.prototype.
+  const progress = Object.create(null);
   for (const row of progressRows) {
     const setId = setClientByDb.get(row.setDbId);
     const termId = termClientByDb.get(row.termDbId);
     if (!setId || !termId) continue;
-    if (!progress[setId]) progress[setId] = {};
+    if (!progress[setId]) progress[setId] = Object.create(null);
     progress[setId][termId] = {
       correct: row.correct,
       wrong: row.wrong,

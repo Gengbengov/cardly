@@ -29,12 +29,38 @@ export function hit(key, limit, windowMs) {
   };
 }
 
+// How the client IP is determined (set TRUST_PROXY in .env):
+//   0 / unset    - use the TCP peer address (no reverse proxy).
+//   1            - exactly one trusted reverse proxy (nginx, Caddy, Apache) in
+//                  front. Uses the LAST X-Forwarded-For entry, which is the one
+//                  that proxy appended; earlier entries are client-supplied and
+//                  can be forged.
+//   cloudflare   - Cloudflare (or Cloudflare Tunnel) in front. Uses
+//                  CF-Connecting-IP, which Cloudflare always overwrites.
+// Only enable these when the app is reachable ONLY through that proxy.
+export function trustedProxyMode() {
+  const value = String(process.env.TRUST_PROXY || "0").toLowerCase();
+  if (value === "cloudflare") return "cloudflare";
+  return value === "1" ? "proxy" : "none";
+}
+
+function validIp(value) {
+  return /^[0-9a-fA-F:.]{2,45}$/.test(value);
+}
+
 export function clientIp(req) {
-  if (process.env.TRUST_PROXY === "1") {
-    const forwarded = String(req.headers["x-forwarded-for"] || "")
-      .split(",")[0]
-      .trim();
-    if (forwarded) return forwarded;
+  const mode = trustedProxyMode();
+  if (mode === "cloudflare") {
+    const ip = String(req.headers["cf-connecting-ip"] || "").trim();
+    if (validIp(ip)) return ip;
+  }
+  if (mode !== "none") {
+    const parts = String(req.headers["x-forwarded-for"] || "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last && validIp(last)) return last;
   }
   return req.socket.remoteAddress || "unknown";
 }

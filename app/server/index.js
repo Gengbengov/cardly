@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { hashPassword, verifyPassword } from "./auth.js";
-import { clientIp, hit } from "./rate-limit.js";
+import { clientIp, hit, trustedProxyMode } from "./rate-limit.js";
 import { applySecurityHeaders, cspForHtml, turnstileEnabled } from "./security.js";
 import { MAX_SIGNUPS_PER_DAY, MAX_STATE_BYTES, validateStateLimits } from "./limits.js";
 import {
@@ -125,7 +125,7 @@ function isSecureRequest(req) {
   const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
   return (
     Boolean(req.socket.encrypted) ||
-    (process.env.TRUST_PROXY === "1" && forwardedProto === "https") ||
+    (trustedProxyMode() !== "none" && forwardedProto === "https") ||
     process.env.ENABLE_HSTS === "1"
   );
 }

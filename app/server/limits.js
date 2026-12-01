@@ -29,6 +29,12 @@ const L = {
   classDescription: 1000
 };
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function forbidden(value) {
+  return typeof value === "string" && FORBIDDEN_KEYS.has(value);
+}
+
 function tooLong(value, max) {
   return typeof value === "string" && value.length > max;
 }
@@ -38,6 +44,28 @@ function arr(value) {
 }
 
 export function validateStateLimits(state) {
+  // Defence in depth against prototype pollution through client-chosen ids.
+  const ids = [];
+  for (const set of arr(state.sets)) {
+    if (!set || typeof set !== "object") continue;
+    ids.push(set.id);
+    for (const term of arr(set.terms)) if (term && typeof term === "object") ids.push(term.id);
+  }
+  for (const key of ["folders", "classes"]) {
+    for (const item of arr(state[key])) {
+      if (!item || typeof item !== "object") continue;
+      ids.push(item.id);
+      for (const student of arr(item.students)) if (student && typeof student === "object") ids.push(student.id);
+    }
+  }
+  if (ids.some(forbidden)) return "Invalid id";
+  if (state.progress && typeof state.progress === "object") {
+    for (const [setKey, entry] of Object.entries(state.progress)) {
+      if (forbidden(setKey)) return "Invalid progress key";
+      if (entry && typeof entry === "object" && Object.keys(entry).some(forbidden)) return "Invalid progress key";
+    }
+  }
+
   const sets = arr(state.sets);
   if (sets.length > L.sets) return `Too many sets (maximum ${L.sets})`;
 
