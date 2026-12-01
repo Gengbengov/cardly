@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#4255ff">
+  <title>Cardly — Free flashcards, study modes and practice tests</title>
+  <meta name="description" content="Create flashcard sets, study with Flashcards, Learn, Write, Spell, Test, Match and Blast, and get AI-style study guides. Free, no subscription.">
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#view">Skip to content</a>
+
+  <header class="header" id="site-header">
+    <div class="header-inner">
+      <form class="search-mini" id="header-search" role="search">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+        <input type="search" name="q" placeholder="Search sets" aria-label="Search sets">
+      </form>
+
+      <a class="header-profile" href="#/profile" aria-label="Open your profile" title="Profile">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+      </a>
+    </div>
+  </header>
+
+  <main id="view" class="view" tabindex="-1"></main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <a class="logo" href="#/" aria-label="Cardly home">
+          <span class="logo-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+              <rect x="3" y="7" width="20" height="15" rx="2.5" fill="#c9cfff" transform="rotate(-8 3 7)"/>
+              <rect x="7" y="9" width="22" height="17" rx="2.5" fill="#4255ff"/>
+              <path d="M11 14.5h14M11 18.5h9" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="logo-word">Cardly</span>
+        </a>
+        <p>Free flashcards and study tools for every subject. No paywall, no subscription.</p>
+      </div>
+      <div class="footer-col">
+        <h3>Study</h3>
+        <a href="#/library">Browse sets</a>
+        <a href="#/create">Create a set</a>
+        <a href="#/ai">AI study tools</a>
+      </div>
+      <div class="footer-col">
+        <h3>Modes</h3>
+        <a href="#/library">Flashcards</a>
+        <a href="#/library">Learn</a>
+        <a href="#/library">Match &amp; Blast</a>
+      </div>
+      <div class="footer-col">
+        <h3>For teachers</h3>
+        <a href="#/classes">Classes</a>
+        <a href="#/classes">Assign sets</a>
+        <a href="#/classes">Live games</a>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span>© <span id="year"></span> Cardly. A free study project.</span>
+      <span class="footer-note">Built as a free alternative. Sample content is for demonstration.</span>
+    </div>
+  </footer>
+
+  <div class="toast-stack" id="toasts" aria-live="polite" aria-atomic="false"></div>
+  <div class="modal-root" id="modal-root"></div>
+
+  <script type="module" src="./js/app.js"></script>
+  <noscript><p class="noscript">Cardly needs JavaScript to run the study games and save your sets.</p></noscript>
+</body>
+</html>

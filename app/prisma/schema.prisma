@@ -1,0 +1,196 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id
+  name         String
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  salt         String
+  settings     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  sessions Session[]
+  sets     StudySet[]
+  folders  Folder[]
+  classes  StudyClass[]
+  recents  Recent[]
+
+  @@map("users")
+}
+
+model Session {
+  tokenHash String   @id @map("token_hash")
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+  expiresAt DateTime @map("expires_at")
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model StudySet {
+  dbId        String   @id @default(cuid())
+  clientId    String   @map("client_id")
+  userId      String   @map("user_id")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String
+  description String   @default("")
+  lang        String   @default("English")
+  level       String   @default("")
+  topic       String   @default("Other")
+  author      String   @default("You")
+  owned       Boolean  @default(false)
+  star        Boolean  @default(false)
+  diagram     Json?
+  position    Int      @default(0)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  terms           Term[]
+  folderSets      FolderSet[]
+  classSets       ClassSet[]
+  recents         Recent[]
+  progress        Progress[]
+  studentStatuses StudentStatus[]
+
+  @@unique([userId, clientId])
+  @@index([userId, position])
+  @@map("sets")
+}
+
+model Term {
+  dbId       String   @id @default(cuid())
+  clientId   String   @map("client_id")
+  setDbId    String   @map("set_db_id")
+  set        StudySet @relation(fields: [setDbId], references: [dbId], onDelete: Cascade)
+  term       String   @default("")
+  definition String   @default("")
+  example    String   @default("")
+  image      String   @default("")
+  audio      String   @default("")
+  note       String   @default("")
+  star       Boolean  @default(false)
+  position   Int      @default(0)
+
+  progress Progress[]
+
+  @@unique([setDbId, clientId])
+  @@index([setDbId, position])
+  @@map("terms")
+}
+
+model Progress {
+  id       String   @id @default(cuid())
+  termDbId String   @unique @map("term_db_id")
+  term     Term     @relation(fields: [termDbId], references: [dbId], onDelete: Cascade)
+  setDbId  String   @map("set_db_id")
+  set      StudySet @relation(fields: [setDbId], references: [dbId], onDelete: Cascade)
+  correct  Int      @default(0)
+  wrong    Int      @default(0)
+  known    Boolean  @default(false)
+
+  @@index([setDbId])
+  @@map("progress")
+}
+
+model Folder {
+  dbId     String @id @default(cuid())
+  clientId String @map("client_id")
+  userId   String @map("user_id")
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name     String
+  position Int    @default(0)
+
+  sets FolderSet[]
+
+  @@unique([userId, clientId])
+  @@index([userId, position])
+  @@map("folders")
+}
+
+model FolderSet {
+  folderDbId String   @map("folder_db_id")
+  setDbId    String   @map("set_db_id")
+  position   Int      @default(0)
+  folder     Folder   @relation(fields: [folderDbId], references: [dbId], onDelete: Cascade)
+  set        StudySet @relation(fields: [setDbId], references: [dbId], onDelete: Cascade)
+
+  @@id([folderDbId, setDbId])
+  @@map("folder_sets")
+}
+
+model StudyClass {
+  dbId        String @id @default(cuid())
+  clientId    String @map("client_id")
+  userId      String @map("user_id")
+  user        User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  description String @default("")
+  code        String @default("")
+  position    Int    @default(0)
+
+  sets     ClassSet[]
+  students Student[]
+
+  @@unique([userId, clientId])
+  @@index([userId, position])
+  @@map("classes")
+}
+
+model ClassSet {
+  classDbId  String     @map("class_db_id")
+  setDbId    String     @map("set_db_id")
+  position   Int        @default(0)
+  studyClass StudyClass @relation(fields: [classDbId], references: [dbId], onDelete: Cascade)
+  set        StudySet   @relation(fields: [setDbId], references: [dbId], onDelete: Cascade)
+
+  @@id([classDbId, setDbId])
+  @@map("class_sets")
+}
+
+model Student {
+  dbId       String     @id @default(cuid())
+  clientId   String     @map("client_id")
+  classDbId  String     @map("class_db_id")
+  studyClass StudyClass @relation(fields: [classDbId], references: [dbId], onDelete: Cascade)
+  name       String
+  position   Int        @default(0)
+
+  statuses StudentStatus[]
+
+  @@unique([classDbId, clientId])
+  @@index([classDbId, position])
+  @@map("students")
+}
+
+model StudentStatus {
+  studentDbId String   @map("student_db_id")
+  setDbId     String   @map("set_db_id")
+  status      String
+  student     Student  @relation(fields: [studentDbId], references: [dbId], onDelete: Cascade)
+  set         StudySet @relation(fields: [setDbId], references: [dbId], onDelete: Cascade)
+
+  @@id([studentDbId, setDbId])
+  @@map("student_statuses")
+}
+
+model Recent {
+  userId   String   @map("user_id")
+  setDbId  String   @map("set_db_id")
+  position Int      @default(0)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  set      StudySet @relation(fields: [setDbId], references: [dbId], onDelete: Cascade)
+
+  @@id([userId, setDbId])
+  @@index([userId, position])
+  @@map("recents")
+}

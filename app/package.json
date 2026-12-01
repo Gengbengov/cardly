@@ -1,0 +1,31 @@
+{
+  "name": "cardly",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A free flashcard study site with sets, study modes, a Node backend and local AI helpers.",
+  "scripts": {
+    "build": "rm -rf dist && mkdir -p dist && cp -r src/. dist/",
+    "db:start": "node server/dev-postgres.js",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:studio": "prisma studio",
+    "db:import": "node server/import-legacy.js",
+    "postinstall": "prisma generate",
+    "prestart": "npm run build",
+    "start": "node server/index.js",
+    "dev": "CARDLY_SERVE=src node --watch server/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "embedded-postgres": "^16.16.0-beta.19",
+    "prisma": "^6.19.3"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "dotenv": "^18.0.10"
+  }
+}
