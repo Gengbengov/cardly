@@ -60,9 +60,9 @@ export function sample(list, count, exclude = []) {
 }
 
 export function stripHtml(html) {
-  const div = document.createElement("div");
-  div.innerHTML = String(html || "");
-  return (div.textContent || "").replace(/\s+/g, " ").trim();
+  // DOMParser documents are inert: no images load and no handlers fire.
+  const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
+  return ((doc.body && doc.body.textContent) || "").replace(/\s+/g, " ").trim();
 }
 
 export function sanitizeHtml(html) {

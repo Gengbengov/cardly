@@ -14,6 +14,7 @@ import {
   getUserState,
   makeCredentials,
   publicUser,
+  SESSION_TTL_MS,
   updateUserState
 } from "./db.js";
 
@@ -99,10 +100,55 @@ async function readJson(req, limit = MAX_BODY_BYTES) {
   }
 }
 
+const COOKIE_NAME = "cardly_session";
+
+function cookieToken(req) {
+  for (const part of String(req.headers.cookie || "").split(";")) {
+    const index = part.indexOf("=");
+    if (index === -1) continue;
+    if (part.slice(0, index).trim() === COOKIE_NAME) return part.slice(index + 1).trim();
+  }
+  return "";
+}
+
 function bearerToken(req) {
   const header = String(req.headers.authorization || "");
   const match = header.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : "";
+  return match ? match[1].trim() : cookieToken(req);
+}
+
+function isSecureRequest(req) {
+  const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+  return (
+    Boolean(req.socket.encrypted) ||
+    (process.env.TRUST_PROXY === "1" && forwardedProto === "https") ||
+    process.env.ENABLE_HSTS === "1"
+  );
+}
+
+function setSessionCookie(req, res, token) {
+  const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+  const flags = [`${COOKIE_NAME}=${token}`, "Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${maxAge}`];
+  if (isSecureRequest(req)) flags.push("Secure");
+  res.setHeader("Set-Cookie", flags.join("; "));
+}
+
+function clearSessionCookie(req, res) {
+  const flags = [`${COOKIE_NAME}=`, "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=0"];
+  if (isSecureRequest(req)) flags.push("Secure");
+  res.setHeader("Set-Cookie", flags.join("; "));
+}
+
+// CSRF defence in depth (cookies are already SameSite=Strict): reject
+// state-changing API calls whose Origin does not match the Host.
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
 }
 
 async function currentUser(req) {
@@ -151,6 +197,11 @@ async function handleApi(req, res, url) {
     return true;
   }
 
+  if (method !== "GET" && method !== "HEAD" && !sameOrigin(req)) {
+    fail(res, 403, "Cross-origin requests are not allowed");
+    return true;
+  }
+
   const ip = clientIp(req);
   const globalLimit = hit(`api:${ip}`, 600, 60 * 1000);
   if (!globalLimit.allowed) {
@@ -177,8 +228,9 @@ async function handleApi(req, res, url) {
     const credentials = await makeCredentials(input.password);
     const user = await createUser({ name: input.name, email: input.email, ...credentials });
     const token = await createSession(user.id);
+    setSessionCookie(req, res, token);
     const state = await getUserState(user.id);
-    sendJson(res, 201, { token, user: publicUser(user), state });
+    sendJson(res, 201, { user: publicUser(user), state });
     return true;
   }
 
@@ -195,6 +247,11 @@ async function handleApi(req, res, url) {
       fail(res, 400, "Enter your email and password");
       return true;
     }
+    const emailLimit = hit(`auth:login:email:${email}`, 10, 15 * 60 * 1000);
+    if (!emailLimit.allowed) {
+      rateLimited(res, emailLimit.retryAfter);
+      return true;
+    }
     const user = await findUserByEmail(email);
     if (!user) {
       await hashPassword(password, DUMMY_SALT);
@@ -206,13 +263,15 @@ async function handleApi(req, res, url) {
       return true;
     }
     const token = await createSession(user.id);
+    setSessionCookie(req, res, token);
     const state = await getUserState(user.id);
-    sendJson(res, 200, { token, user: publicUser(user), state });
+    sendJson(res, 200, { user: publicUser(user), state });
     return true;
   }
 
   if (route === "/api/auth/logout" && method === "POST") {
     await deleteSession(bearerToken(req));
+    clearSessionCookie(req, res);
     sendJson(res, 200, { ok: true });
     return true;
   }
@@ -238,6 +297,11 @@ async function handleApi(req, res, url) {
   if (route === "/api/state" && method === "PUT") {
     const user = await requireUser(req, res);
     if (!user) return true;
+    const saveLimit = hit(`state:put:${user.id}`, 60, 60 * 1000);
+    if (!saveLimit.allowed) {
+      rateLimited(res, saveLimit.retryAfter);
+      return true;
+    }
     const body = await readJson(req, MAX_STATE_BYTES);
     if (!isPlainState(body.state)) {
       fail(res, 400, "A valid state object is required");
@@ -320,14 +384,7 @@ function serveStatic(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
-    .split(",")[0]
-    .trim();
-  const secure =
-    Boolean(req.socket.encrypted) ||
-    (process.env.TRUST_PROXY === "1" && forwardedProto === "https") ||
-    process.env.ENABLE_HSTS === "1";
-  applySecurityHeaders(res, { secure });
+  applySecurityHeaders(res, { secure: isSecureRequest(req) });
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/")) {

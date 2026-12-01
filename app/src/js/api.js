@@ -1,4 +1,4 @@
-const TOKEN_KEY = "cardly.token";
+const LEGACY_TOKEN_KEY = "cardly.token";
 const SESSION_KEY = "cardly.session";
 const REQUEST_TIMEOUT_MS = 20000;
 const SAVE_DELAY_MS = 700;
@@ -16,12 +16,12 @@ function storage() {
   return window.localStorage;
 }
 
+// The real session token lives in an HttpOnly cookie set by the server and is
+// never readable from JavaScript. This returns only a non-secret marker that
+// identifies the current login (used to detect login changes between tabs).
 export function getToken() {
-  try {
-    return (storage() && storage().getItem(TOKEN_KEY)) || "";
-  } catch {
-    return "";
-  }
+  const session = getSession();
+  return (session && session.at) || "";
 }
 
 export function isAuthenticated() {
@@ -37,9 +37,9 @@ export function getSession() {
 }
 
 export function saveAuth(result) {
-  if (!result || !result.token) return;
+  if (!result || !result.user) return;
   try {
-    storage().setItem(TOKEN_KEY, result.token);
+    storage().removeItem(LEGACY_TOKEN_KEY);
     storage().setItem(SESSION_KEY, JSON.stringify({
       id: result.user && result.user.id,
       name: (result.user && (result.user.name || result.user.email)) || "",
@@ -53,7 +53,7 @@ export function saveAuth(result) {
 
 export function clearAuth() {
   try {
-    storage().removeItem(TOKEN_KEY);
+    storage().removeItem(LEGACY_TOKEN_KEY);
     storage().removeItem(SESSION_KEY);
   } catch {
     void 0;
@@ -63,8 +63,6 @@ export function clearAuth() {
 async function request(path, options = {}) {
   const { method = "GET", body, auth = true } = options;
   const headers = { Accept: "application/json" };
-  const token = getToken();
-  if (auth && token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
   const controller = new AbortController();
@@ -74,6 +72,7 @@ async function request(path, options = {}) {
     response = await fetch(path, {
       method,
       headers,
+      credentials: "same-origin",
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal
     });
@@ -164,14 +163,13 @@ if (typeof window !== "undefined") {
     if (!pendingState || !isAuthenticated()) return;
     const state = pendingState;
     pendingState = null;
-    const token = getToken();
     try {
       fetch("/api/state", {
         method: "PUT",
         keepalive: true,
+        credentials: "same-origin",
         headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
+          "Content-Type": "application/json"
         },
         body: JSON.stringify({ state })
       });
