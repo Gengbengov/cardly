@@ -2,6 +2,7 @@ import "dotenv/config";
 import { createHash, randomUUID } from "node:crypto";
 import { PrismaClient, Prisma } from "@prisma/client";
 import { hashPassword, newSalt, newToken } from "./auth.js";
+import { MAX_STATE_BYTES, validateStateLimits } from "./limits.js";
 import { initialState } from "./seed.js";
 
 export const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
@@ -23,18 +24,18 @@ function publicSettings(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
-async function assembleState(user) {
-  const setRows = await prisma.studySet.findMany({
+async function assembleState(user, db = prisma) {
+  const setRows = await db.studySet.findMany({
     where: { userId: user.id },
     orderBy: [{ position: "asc" }, { createdAt: "asc" }],
     include: { terms: { orderBy: [{ position: "asc" }] } }
   });
-  const folderRows = await prisma.folder.findMany({
+  const folderRows = await db.folder.findMany({
     where: { userId: user.id },
     orderBy: { position: "asc" },
     include: { sets: { orderBy: { position: "asc" } } }
   });
-  const classRows = await prisma.studyClass.findMany({
+  const classRows = await db.studyClass.findMany({
     where: { userId: user.id },
     orderBy: { position: "asc" },
     include: {
@@ -45,10 +46,10 @@ async function assembleState(user) {
       }
     }
   });
-  const progressRows = await prisma.progress.findMany({
+  const progressRows = await db.progress.findMany({
     where: { setDbId: { in: setRows.map((set) => set.dbId) } }
   });
-  const recentRows = await prisma.recent.findMany({
+  const recentRows = await db.recent.findMany({
     where: { userId: user.id },
     orderBy: { position: "asc" }
   });
@@ -111,12 +112,15 @@ async function assembleState(user) {
       name: item.name,
       description: item.description,
       code: item.code,
+      shared: item.shared,
+      ownerName: item.ownerName,
       setIds: item.sets
         .map((link) => setClientByDb.get(link.setDbId))
         .filter(Boolean),
       students: item.students.map((student) => ({
         id: student.clientId,
         name: student.name,
+        userId: student.userId || null,
         status: Object.fromEntries(
           student.statuses
             .map((status) => [setClientByDb.get(status.setDbId), status.status])
@@ -271,6 +275,8 @@ async function writeState(client, userId, state) {
       name: String(item.name ?? "New class"),
       description: String(item.description ?? ""),
       code: String(item.code ?? ""),
+      shared: Boolean(item.shared),
+      ownerName: String(item.ownerName ?? ""),
       position: i
     };
     const classRow = await client.studyClass.upsert({
@@ -306,7 +312,12 @@ async function writeState(client, userId, state) {
       };
       const studentRow = await client.student.upsert({
         where: { classDbId_clientId: { classDbId: classRow.dbId, clientId: studentClientId } },
-        create: { classDbId: classRow.dbId, clientId: studentClientId, ...studentData },
+        create: {
+          classDbId: classRow.dbId,
+          clientId: studentClientId,
+          userId: student.userId ? String(student.userId) : null,
+          ...studentData
+        },
         update: studentData
       });
       keepStudentDbIds.push(studentRow.dbId);
@@ -327,7 +338,10 @@ async function writeState(client, userId, state) {
     await client.student.deleteMany({
       where: {
         classDbId: classRow.dbId,
-        dbId: { notIn: keepStudentDbIds.length ? keepStudentDbIds : [NONE] }
+        dbId: { notIn: keepStudentDbIds.length ? keepStudentDbIds : [NONE] },
+        // Members who joined by code live in ClassMember; keep their mirror
+        // student row even if the owner's older state does not know about them.
+        NOT: { clientId: { startsWith: "member_" } }
       }
     });
   }
@@ -376,6 +390,254 @@ async function writeState(client, userId, state) {
   if (recentRows.length) await client.recent.createMany({ data: recentRows });
 }
 
+const JOIN_CODE_RE = /^[A-Z0-9_-]{2,12}$/;
+
+function normalizeJoinCode(value) {
+  return String(value || "").trim().toUpperCase();
+}
+
+function memberStudentId(userId) {
+  return `member_${userId}`;
+}
+
+function buildSharedCopy(ownerClass, ownerName) {
+  const sets = ownerClass.sets
+    .slice()
+    .sort((a, b) => a.position - b.position)
+    .map((link) => link.set)
+    .filter(Boolean)
+    .map((set) => ({
+      id: `set_join_${randomUUID()}`,
+      title: set.title,
+      description: set.description,
+      lang: set.lang,
+      level: set.level,
+      topic: set.topic,
+      author: ownerName,
+      owned: false,
+      star: false,
+      diagram: set.diagram ?? null,
+      createdAt: set.createdAt ? set.createdAt.toISOString() : new Date().toISOString(),
+      terms: set.terms
+        .slice()
+        .sort((a, b) => a.position - b.position)
+        .map((term) => ({
+          id: `term_join_${randomUUID()}`,
+          term: term.term,
+          definition: term.definition,
+          example: term.example,
+          image: term.image,
+          audio: term.audio,
+          note: term.note,
+          star: false
+        }))
+    }));
+
+  const classId = `class_join_${randomUUID()}`;
+  return {
+    classId,
+    cls: {
+      id: classId,
+      name: ownerClass.name,
+      description: ownerClass.description,
+      code: ownerClass.code,
+      shared: true,
+      ownerName,
+      setIds: sets.map((set) => set.id),
+      students: []
+    },
+    sets
+  };
+}
+
+function stateLimitError(state) {
+  const limitError = validateStateLimits(state);
+  if (limitError) return limitError;
+  try {
+    if (Buffer.byteLength(JSON.stringify(state)) > MAX_STATE_BYTES) {
+      return `Your library is too large to save (limit ${Math.round(MAX_STATE_BYTES / 1048576)} MB). Remove some images or audio.`;
+    }
+  } catch {
+    return "State cannot be serialized";
+  }
+  return null;
+}
+
+export async function joinClassByCode(userId, rawCode) {
+  const code = normalizeJoinCode(rawCode);
+  if (!JOIN_CODE_RE.test(code)) return { error: "invalid" };
+
+  const user = await findUserById(userId);
+  if (!user) return { error: "no_user" };
+
+  const ownerClass = await prisma.studyClass.findFirst({
+    where: { code: { equals: code, mode: "insensitive" }, shared: false },
+    orderBy: [{ position: "asc" }, { name: "asc" }],
+    include: {
+      user: true,
+      sets: { include: { set: { include: { terms: true } } } }
+    }
+  });
+  if (!ownerClass) return { error: "not_found" };
+  if (ownerClass.userId === userId) {
+    return { owned: true, classId: ownerClass.clientId };
+  }
+
+  try {
+    return await prisma.$transaction(
+      async (tx) => {
+        // Lock the member's row and bump the revision so a concurrent save from
+        // another tab cannot overwrite the state we are about to write.
+        const member = await tx.user.update({
+          where: { id: userId },
+          data: { revision: { increment: 1 } }
+        });
+        const current = await assembleState(member, tx);
+        if (!current) return { error: "no_user" };
+
+        const existing = await tx.classMember.findUnique({
+          where: { classDbId_userId: { classDbId: ownerClass.dbId, userId } }
+        });
+        if (existing) {
+          const hasClass =
+            Array.isArray(current.classes) &&
+            current.classes.some((item) => item.id === existing.localClientId);
+          if (hasClass) {
+            return {
+              alreadyMember: true,
+              classId: existing.localClientId,
+              className: ownerClass.name,
+              state: current,
+              revision: member.revision
+            };
+          }
+        }
+
+        const bundle = buildSharedCopy(ownerClass, ownerClass.user.name || ownerClass.user.email);
+        current.sets = Array.isArray(current.sets) ? current.sets : [];
+        current.classes = Array.isArray(current.classes) ? current.classes : [];
+        if (!current.classes.some((item) => item.id === bundle.classId)) {
+          current.sets.push(...bundle.sets);
+          current.classes.unshift(bundle.cls);
+        }
+
+        const limitError = stateLimitError(current);
+        if (limitError) {
+          throw Object.assign(new Error(limitError), { code: "too_large" });
+        }
+
+        if (existing) {
+          await tx.classMember.update({
+            where: { classDbId_userId: { classDbId: ownerClass.dbId, userId } },
+            data: { localClientId: bundle.classId }
+          });
+        } else {
+          await tx.classMember.create({
+            data: { classDbId: ownerClass.dbId, userId, localClientId: bundle.classId }
+          });
+        }
+        await tx.student.upsert({
+          where: {
+            classDbId_clientId: {
+              classDbId: ownerClass.dbId,
+              clientId: memberStudentId(userId)
+            }
+          },
+          create: {
+            classDbId: ownerClass.dbId,
+            clientId: memberStudentId(userId),
+            userId,
+            name: user.name,
+            position: 100000
+          },
+          update: { name: user.name, userId }
+        });
+        await writeState(tx, userId, current);
+        await tx.user.update({
+          where: { id: ownerClass.userId },
+          data: { revision: { increment: 1 } }
+        });
+
+        return {
+          classId: bundle.classId,
+          className: ownerClass.name,
+          state: current,
+          revision: member.revision
+        };
+      },
+      { timeout: 30000, maxWait: 10000 }
+    );
+  } catch (error) {
+    if (error && error.code === "too_large") {
+      return { error: "too_large", detail: error.message };
+    }
+    throw error;
+  }
+}
+
+export async function removeClassMember(ownerUserId, classClientId, memberId) {
+  if (!String(memberId || "").startsWith("member_")) return false;
+  const classRow = await prisma.studyClass.findUnique({
+    where: { userId_clientId: { userId: ownerUserId, clientId: String(classClientId) } }
+  });
+  if (!classRow) return false;
+  const memberUserId = String(memberId).slice("member_".length);
+  if (!memberUserId) return false;
+
+  const member = await prisma.classMember.findUnique({
+    where: { classDbId_userId: { classDbId: classRow.dbId, userId: memberUserId } }
+  });
+
+  return prisma.$transaction(
+    async (tx) => {
+      // Lock in the same order as joinClassByCode (member first, then owner)
+      // to avoid deadlocks when a join and a removal race each other.
+      let memberUser = null;
+      let memberRevision = null;
+      if (member) {
+        memberUser = await tx.user.update({
+          where: { id: memberUserId },
+          data: { revision: { increment: 1 } }
+        });
+        memberRevision = memberUser.revision;
+      }
+      const owner = await tx.user.update({
+        where: { id: ownerUserId },
+        data: { revision: { increment: 1 } }
+      });
+
+      await tx.student.deleteMany({
+        where: { classDbId: classRow.dbId, clientId: String(memberId) }
+      });
+      await tx.classMember.deleteMany({
+        where: { classDbId: classRow.dbId, userId: memberUserId }
+      });
+
+      if (memberUser) {
+        const state = await assembleState(memberUser, tx);
+        if (state && Array.isArray(state.classes)) {
+          const copy = state.classes.find((item) => item.id === member.localClientId);
+          if (copy) {
+            state.classes = state.classes.filter((item) => item.id !== member.localClientId);
+            const keep = new Set(state.classes.flatMap((item) => item.setIds || []));
+            const removeSets = new Set((copy.setIds || []).filter((id) => !keep.has(id)));
+            if (removeSets.size) {
+              state.sets = (state.sets || []).filter((item) => !removeSets.has(item.id));
+              state.recent = (state.recent || []).filter((id) => !removeSets.has(id));
+              state.progress = state.progress || {};
+              for (const id of removeSets) delete state.progress[id];
+            }
+            await writeState(tx, memberUserId, state);
+          }
+        }
+      }
+
+      return { ok: true, revision: owner.revision, memberRevision };
+    },
+    { timeout: 30000, maxWait: 10000 }
+  );
+}
+
 export async function findUserByEmail(email) {
   const value = String(email || "")
     .trim()
@@ -393,10 +655,19 @@ export async function findUserById(id) {
   return prisma.user.findUnique({ where: { id } });
 }
 
-export async function getUserState(userId) {
+export async function getUserStateMeta(userId) {
   const user = await findUserById(userId);
   if (!user) return null;
-  return assembleState(user);
+  return {
+    state: await assembleState(user),
+    revision: user.revision,
+    updatedAt: user.updatedAt
+  };
+}
+
+export async function getUserState(userId) {
+  const meta = await getUserStateMeta(userId);
+  return meta ? meta.state : null;
 }
 
 export async function createUser({ name, email, salt, passwordHash }) {
@@ -426,13 +697,23 @@ export async function createUser({ name, email, salt, passwordHash }) {
   );
 }
 
-export async function updateUserState(userId, state) {
-  const user = await findUserById(userId);
-  if (!user) return null;
+export async function updateUserState(userId, state, expectedRevision) {
+  if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+    return { status: "invalid" };
+  }
   return prisma.$transaction(
     async (tx) => {
+      const lock = await tx.user.updateMany({
+        where: { id: userId, revision: expectedRevision },
+        data: { revision: { increment: 1 } }
+      });
+      if (lock.count === 0) {
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        return { status: user ? "conflict" : "not_found" };
+      }
       await writeState(tx, userId, state);
-      return tx.user.findUnique({ where: { id: userId } });
+      const updated = await tx.user.findUnique({ where: { id: userId } });
+      return { status: "ok", user: updated };
     },
     { timeout: 30000, maxWait: 10000 }
   );

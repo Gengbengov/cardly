@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -13,9 +14,11 @@ import {
   findUserByEmail,
   findUserById,
   getSession,
-  getUserState,
+  getUserStateMeta,
+  joinClassByCode,
   makeCredentials,
   publicUser,
+  removeClassMember,
   SESSION_TTL_MS,
   updateUserState
 } from "./db.js";
@@ -192,6 +195,12 @@ function isPlainState(value) {
   return true;
 }
 
+function sameSecret(actual, expected) {
+  const a = createHash("sha256").update(String(actual || "")).digest();
+  const b = createHash("sha256").update(String(expected || "")).digest();
+  return timingSafeEqual(a, b);
+}
+
 async function verifyTurnstile(token, ip) {
   if (!token || typeof token !== "string" || token.length > 2048) return false;
   try {
@@ -235,7 +244,10 @@ async function handleApi(req, res, url) {
   }
 
   if (route === "/api/config" && method === "GET") {
-    sendJson(res, 200, { turnstileSiteKey: turnstileEnabled() ? process.env.TURNSTILE_SITE_KEY : "" });
+    sendJson(res, 200, {
+      turnstileSiteKey: turnstileEnabled() ? process.env.TURNSTILE_SITE_KEY : "",
+      signupCodeRequired: Boolean(process.env.SIGNUP_CODE)
+    });
     return true;
   }
 
@@ -256,6 +268,10 @@ async function handleApi(req, res, url) {
       fail(res, 400, "Could not create the account");
       return true;
     }
+    if (process.env.SIGNUP_CODE && !sameSecret(String(body.signupCode || "").trim(), process.env.SIGNUP_CODE)) {
+      fail(res, 400, "Invalid invite code");
+      return true;
+    }
     if (turnstileEnabled() && !(await verifyTurnstile(body.turnstileToken, ip))) {
       fail(res, 400, "Please complete the human check and try again");
       return true;
@@ -272,8 +288,13 @@ async function handleApi(req, res, url) {
     const user = await createUser({ name: input.name, email: input.email, ...credentials });
     const token = await createSession(user.id);
     setSessionCookie(req, res, token);
-    const state = await getUserState(user.id);
-    sendJson(res, 201, { user: publicUser(user), state });
+    const meta = await getUserStateMeta(user.id);
+    sendJson(res, 201, {
+      user: publicUser(user),
+      state: meta.state,
+      revision: meta.revision,
+      updatedAt: meta.updatedAt
+    });
     return true;
   }
 
@@ -307,8 +328,13 @@ async function handleApi(req, res, url) {
     }
     const token = await createSession(user.id);
     setSessionCookie(req, res, token);
-    const state = await getUserState(user.id);
-    sendJson(res, 200, { user: publicUser(user), state });
+    const meta = await getUserStateMeta(user.id);
+    sendJson(res, 200, {
+      user: publicUser(user),
+      state: meta.state,
+      revision: meta.revision,
+      updatedAt: meta.updatedAt
+    });
     return true;
   }
 
@@ -329,10 +355,15 @@ async function handleApi(req, res, url) {
   if (route === "/api/state" && method === "GET") {
     const user = await requireUser(req, res);
     if (!user) return true;
-    const state = await getUserState(user.id);
+    const meta = await getUserStateMeta(user.id);
+    if (!meta) {
+      fail(res, 404, "Account not found");
+      return true;
+    }
     sendJson(res, 200, {
-      state,
-      updatedAt: user.updatedAt
+      state: meta.state,
+      revision: meta.revision,
+      updatedAt: meta.updatedAt
     });
     return true;
   }
@@ -346,6 +377,10 @@ async function handleApi(req, res, url) {
       return true;
     }
     const body = await readJson(req, MAX_STATE_BYTES + 4096);
+    if (!Number.isInteger(body.revision) || body.revision < 0) {
+      fail(res, 400, "A valid state revision is required");
+      return true;
+    }
     if (!isPlainState(body.state)) {
       fail(res, 400, "A valid state object is required");
       return true;
@@ -366,12 +401,95 @@ async function handleApi(req, res, url) {
       fail(res, 413, `Your library is too large to save (limit ${Math.round(MAX_STATE_BYTES / 1048576)} MB). Remove some images or audio.`);
       return true;
     }
-    const updated = await updateUserState(user.id, body.state);
-    if (!updated) {
+    const updated = await updateUserState(user.id, body.state, body.revision);
+    if (updated.status === "not_found") {
       fail(res, 404, "Account not found");
       return true;
     }
-    sendJson(res, 200, { ok: true, updatedAt: updated.updatedAt });
+    if (updated.status === "conflict") {
+      const meta = await getUserStateMeta(user.id);
+      sendJson(res, 409, {
+        error: "Your library was changed somewhere else. Reload and try again.",
+        state: meta ? meta.state : null,
+        revision: meta ? meta.revision : null,
+        updatedAt: meta ? meta.updatedAt : null
+      });
+      return true;
+    }
+    if (updated.status !== "ok") {
+      fail(res, 400, "A valid state revision is required");
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      revision: updated.user.revision,
+      updatedAt: updated.user.updatedAt
+    });
+    return true;
+  }
+
+  if (route === "/api/classes/join" && method === "POST") {
+    const user = await requireUser(req, res);
+    if (!user) return true;
+    const joinLimit = hit(`class:join:${user.id}`, 20, 60 * 60 * 1000);
+    if (!joinLimit.allowed) {
+      rateLimited(res, joinLimit.retryAfter);
+      return true;
+    }
+    const body = await readJson(req, AUTH_BODY_BYTES);
+    const code = String(body.code || "").trim();
+    if (!code || code.length > 12) {
+      fail(res, 400, "Enter a group code");
+      return true;
+    }
+    const result = await joinClassByCode(user.id, code);
+    if (result.error === "not_found") {
+      fail(res, 404, "Группа с таким кодом не найдена");
+      return true;
+    }
+    if (result.error === "invalid") {
+      fail(res, 400, "Некорректный код группы");
+      return true;
+    }
+    if (result.error === "too_large") {
+      fail(res, 413, result.detail || "Группа слишком большая для вашей библиотеки");
+      return true;
+    }
+    if (result.error) {
+      fail(res, 400, "Не удалось присоединиться к группе");
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      classId: result.classId,
+      className: result.className || "",
+      owned: Boolean(result.owned),
+      alreadyMember: Boolean(result.alreadyMember),
+      state: result.state || null,
+      revision: result.revision ?? null
+    });
+    return true;
+  }
+
+  const memberMatch = route.match(/^\/api\/classes\/([^/]+)\/members\/([^/]+)$/);
+  if (memberMatch && method === "DELETE") {
+    const user = await requireUser(req, res);
+    if (!user) return true;
+    let classId;
+    let memberId;
+    try {
+      classId = decodeURIComponent(memberMatch[1]);
+      memberId = decodeURIComponent(memberMatch[2]);
+    } catch {
+      fail(res, 400, "Bad request");
+      return true;
+    }
+    const removed = await removeClassMember(user.id, classId, memberId);
+    if (!removed) {
+      fail(res, 404, "Участник не найден");
+      return true;
+    }
+    sendJson(res, 200, { ok: true, revision: removed.revision });
     return true;
   }
 

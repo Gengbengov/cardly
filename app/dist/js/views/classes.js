@@ -11,9 +11,10 @@ import {
   removeStudent,
   setStudentStatus,
   assignSetToClass,
-  unassignSetFromClass
+  unassignSetFromClass,
+  applyRemoteState
 } from "../store.js";
-import { getSession } from "../api.js";
+import { getSession, joinClassByCode, saveRemoteState } from "../api.js";
 import { esc, plural, openModal, confirmDialog, toast, copyText, randomCode } from "../util.js";
 import { icon } from "../icons.js";
 import { avatar, emptyState, pageHead } from "../ui.js";
@@ -119,7 +120,7 @@ export function renderClasses() {
               </div>
               <div class="field">
                 <label for="new-class-code">Код для входа</label>
-                <input class="input" id="new-class-code" value="${esc(randomCode(6))}" maxlength="12">
+                <input class="input" id="new-class-code" value="${esc(randomCode(8))}" maxlength="12">
               </div>`,
             footer: `<button class="btn btn-ghost" data-close>Отмена</button><button class="btn btn-primary" data-save>Создать группу</button>`,
             onMount(modal, close) {
@@ -134,7 +135,7 @@ export function renderClasses() {
                 const cls = createClass({
                   name: value,
                   description: modal.querySelector("#new-class-desc").value.trim(),
-                  code: modal.querySelector("#new-class-code").value.trim().toUpperCase() || randomCode(6)
+                  code: modal.querySelector("#new-class-code").value.trim().toUpperCase() || randomCode(8)
                 });
                 close();
                 toast("Группа создана", "ok");
@@ -166,9 +167,12 @@ export function renderClass(route) {
     };
   }
 
+  const isShared = Boolean(cls.shared);
   const session = getSession() || {};
   const account = (getState().settings && getState().settings.account) || {};
-  const ownerName = account.name || session.name || "Вы";
+  const ownerName = isShared
+    ? cls.ownerName || "Владелец группы"
+    : account.name || session.name || "Вы";
   const students = Array.isArray(cls.students) ? cls.students : [];
   const assigned = (cls.setIds || []).map((id) => getSet(id)).filter(Boolean);
   const activeTab = route.query && route.query.tab === "members" ? "members" : "materials";
@@ -182,25 +186,31 @@ export function renderClass(route) {
       </div>
       <div class="group-module-actions">
         <a class="btn btn-ghost btn-sm" href="#/set/${esc(set.id)}/live">${icon("live", 14)} Live</a>
-        <button class="icon-btn sm" type="button" data-unassign-set="${esc(set.id)}" aria-label="Убрать модуль" title="Убрать модуль">${icon("trash", 15)}</button>
+        ${isShared ? "" : `<button class="icon-btn sm" type="button" data-unassign-set="${esc(set.id)}" aria-label="Убрать модуль" title="Убрать модуль">${icon("trash", 15)}</button>`}
       </div>
     </article>`).join("");
 
   const materialsHtml = assigned.length
     ? `<div class="group-modules">${moduleRows}</div>`
-    : `<div class="group-empty">
-        ${GROUP_ART}
-        <h2>Добавьте модули в группу</h2>
-        <p>Выберите наборы из библиотеки — участники группы увидят их здесь.</p>
-        <button class="btn btn-primary" type="button" data-add-module>${icon("plus", 16)} Добавить модули</button>
-      </div>`;
+    : isShared
+      ? `<div class="group-empty">
+          ${GROUP_ART}
+          <h2>В группе пока нет модулей</h2>
+          <p>Создатель группы ещё не добавил учебные материалы.</p>
+        </div>`
+      : `<div class="group-empty">
+          ${GROUP_ART}
+          <h2>Добавьте модули в группу</h2>
+          <p>Выберите наборы из библиотеки — участники группы увидят их здесь.</p>
+          <button class="btn btn-primary" type="button" data-add-module>${icon("plus", 16)} Добавить модули</button>
+        </div>`;
 
   const ownerRow = `
     <div class="group-member is-owner">
       ${avatar(ownerName)}
       <div class="group-member-copy">
         <b>${esc(ownerName)}</b>
-        <span>Вы · владелец группы</span>
+        <span>${isShared ? "Владелец группы" : "Вы · владелец группы"}</span>
       </div>
       <span class="group-member-role">Владелец</span>
     </div>`;
@@ -213,10 +223,10 @@ export function renderClass(route) {
         <span>Участник</span>
       </div>
       <span class="group-member-role">${esc(statusSummary(student, assigned))}</span>
-      <button class="icon-btn sm" type="button" data-remove-student="${esc(student.id)}" aria-label="Удалить ${esc(student.name)}" title="Удалить участника">${icon("trash", 15)}</button>
+      ${isShared ? "" : `<button class="icon-btn sm" type="button" data-remove-student="${esc(student.id)}" aria-label="Удалить ${esc(student.name)}" title="Удалить участника">${icon("trash", 15)}</button>`}
     </div>`).join("");
 
-  const progressTable = students.length && assigned.length
+  const progressTable = !isShared && students.length && assigned.length
     ? `<details class="group-progress">
         <summary>Прогресс по наборам</summary>
         <div class="group-progress-scroll">
@@ -252,7 +262,7 @@ export function renderClass(route) {
         <h2>Участники</h2>
         <p>${plural(students.length + 1, "человек", "человек")} в группе</p>
       </div>
-      <button class="btn btn-primary btn-sm" type="button" data-add-student>${icon("plus", 15)} Добавить участника</button>
+      ${isShared ? "" : `<button class="btn btn-primary btn-sm" type="button" data-add-student>${icon("plus", 15)} Добавить участника</button>`}
     </div>
     <div class="group-member-list">
       ${ownerRow}
@@ -278,7 +288,9 @@ export function renderClass(route) {
             </div>
           </div>
           <div class="group-head-actions">
-            <button class="btn btn-primary" type="button" data-add-module>${icon("plus", 16)} Добавить модуль</button>
+            ${isShared
+              ? `<span class="badge badge-indigo">Вы участник</span>`
+              : `<button class="btn btn-primary" type="button" data-add-module>${icon("plus", 16)} Добавить модуль</button>
             <div class="group-more">
               <button class="icon-btn" type="button" data-group-more aria-label="Ещё" aria-haspopup="menu" aria-expanded="false">${icon("more", 20)}</button>
               <div class="group-menu" data-group-menu role="menu" hidden>
@@ -287,7 +299,7 @@ export function renderClass(route) {
                 <button type="button" role="menuitem" data-edit-class>${icon("edit", 16)} Переименовать группу</button>
                 <button type="button" class="is-danger" role="menuitem" data-delete-class>${icon("trash", 16)} Удалить группу</button>
               </div>
-            </div>
+            </div>`}
           </div>
         </header>
 
@@ -528,7 +540,6 @@ export function renderJoin(route) {
   const query = route.query || {};
   const code = String(query.code || "").trim().toUpperCase();
   const classes = getClasses();
-  const match = code ? classes.find((cls) => String(cls.code).toUpperCase() === code) : null;
 
   return {
     title: "Присоединиться к группе",
@@ -551,11 +562,7 @@ export function renderJoin(route) {
             <input class="input" id="join-code" value="${esc(code)}" placeholder="Например, SPA101" maxlength="12" aria-label="Код группы" style="flex:1 1 200px;text-transform:uppercase">
             <button class="btn btn-primary" type="submit">${icon("arrow-right", 16)} Войти</button>
           </form>
-          <p class="small muted" style="margin-top:12px">${code
-            ? match
-              ? `Код найден: <strong>${esc(match.name)}</strong>. Нажмите «Войти», чтобы открыть группу.`
-              : "Такого кода пока нет. Проверьте список групп ниже."
-            : "Нет кода? Попросите его у создателя группы."}</p>
+          <p class="small muted" style="margin-top:12px">Нет кода? Попросите его у создателя группы. После входа группа и её материалы появятся в вашем аккаунте.</p>
         </div>
         <div style="max-width:620px;margin:18px auto 0">
           <h3 class="panel-title" style="font-size:16px;margin-bottom:10px">Доступные группы</h3>
@@ -574,17 +581,44 @@ export function renderJoin(route) {
     mount(root) {
       const form = root.querySelector("#join-form");
       const input = root.querySelector("#join-code");
+      const submit = form && form.querySelector("button[type=submit]");
       if (!form || !input) return;
-      form.addEventListener("submit", (event) => {
+      form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const value = input.value.trim().toUpperCase();
-        const found = classes.find((cls) => String(cls.code).toUpperCase() === value);
-        if (!found) {
-          toast("Группа с таким кодом не найдена", "err");
+        if (!value) {
+          toast("Введите код группы", "err");
           input.focus();
           return;
         }
-        window.location.hash = `#/class/${found.id}`;
+        if (submit) submit.disabled = true;
+        try {
+          try {
+            await saveRemoteState(getState());
+          } catch {
+            void 0;
+          }
+          const result = await joinClassByCode(value);
+          if (result.state) applyRemoteState(result.state);
+          toast(
+            result.owned
+              ? "Это ваша группа"
+              : result.alreadyMember
+                ? "Вы уже в этой группе"
+                : "Вы присоединились к группе",
+            "ok"
+          );
+          window.location.hash = `#/class/${result.classId}`;
+        } catch (error) {
+          if (error && error.status === 401) {
+            window.location.hash = "#/login";
+            return;
+          }
+          toast((error && error.message) || "Группа с таким кодом не найдена", "err");
+          input.focus();
+        } finally {
+          if (submit) submit.disabled = false;
+        }
       });
     }
   };

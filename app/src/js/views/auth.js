@@ -38,6 +38,7 @@ export function renderAuth(route) {
             <label for="auth-email">Email</label>
             <input class="input" id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
           </div>
+          ${isSignup ? `<div class="field"><label for="auth-invite">Invite code</label><input class="input" id="auth-invite" name="invite" autocomplete="off" placeholder="Code from your school or teacher" maxlength="128"></div>` : ""}
           <div class="field">
             <label for="auth-password">Password</label>
             <input class="input" id="auth-password" name="password" type="password" autocomplete="${isSignup ? "new-password" : "current-password"}" placeholder="${isSignup ? "At least 8 characters" : "Your password"}" minlength="${isSignup ? 8 : 1}" maxlength="128" required>
@@ -78,6 +79,8 @@ export function renderAuth(route) {
       if (isSignup && box) {
         fetchConfig()
           .then((config) => {
+            const inviteInput = form.querySelector("#auth-invite");
+            if (inviteInput && config.signupCodeRequired) inviteInput.required = true;
             if (!config.turnstileSiteKey) return;
             const render = () => {
               if (!window.turnstile || !box.isConnected) return;
@@ -139,6 +142,7 @@ export function renderAuth(route) {
                 name,
                 email,
                 password,
+                signupCode: (form.querySelector("#auth-invite") || {}).value || "",
                 website: (form.querySelector("#auth-website") || {}).value || "",
                 turnstileToken
               })

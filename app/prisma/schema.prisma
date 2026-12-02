@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model User {
@@ -13,15 +14,17 @@ model User {
   email        String   @unique
   passwordHash String   @map("password_hash")
   salt         String
+  revision     Int      @default(0)
   settings     Json     @default("{}")
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  sessions Session[]
-  sets     StudySet[]
-  folders  Folder[]
-  classes  StudyClass[]
-  recents  Recent[]
+  sessions    Session[]
+  sets        StudySet[]
+  folders     Folder[]
+  classes     StudyClass[]
+  recents     Recent[]
+  memberships ClassMember[]
 
   @@map("users")
 }
@@ -137,13 +140,30 @@ model StudyClass {
   description String @default("")
   code        String @default("")
   position    Int    @default(0)
+  shared      Boolean @default(false)
+  ownerName   String  @default("") @map("owner_name")
 
   sets     ClassSet[]
   students Student[]
+  members  ClassMember[]
 
   @@unique([userId, clientId])
   @@index([userId, position])
+  @@index([code])
   @@map("classes")
+}
+
+model ClassMember {
+  classDbId     String   @map("class_db_id")
+  userId        String   @map("user_id")
+  localClientId String   @map("local_client_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  studyClass    StudyClass @relation(fields: [classDbId], references: [dbId], onDelete: Cascade)
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([classDbId, userId])
+  @@index([userId])
+  @@map("class_members")
 }
 
 model ClassSet {
@@ -163,6 +183,7 @@ model Student {
   classDbId  String     @map("class_db_id")
   studyClass StudyClass @relation(fields: [classDbId], references: [dbId], onDelete: Cascade)
   name       String
+  userId     String?    @map("user_id")
   position   Int        @default(0)
 
   statuses StudentStatus[]

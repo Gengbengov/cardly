@@ -11,6 +11,7 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:studio": "prisma studio",
+    "user:reset-password": "node server/reset-password.js",
     "db:import": "node server/import-legacy.js",
     "postinstall": "prisma generate",
     "prestart": "npm run build",
@@ -21,11 +22,11 @@
     "node": ">=20"
   },
   "devDependencies": {
-    "embedded-postgres": "^16.16.0-beta.19",
-    "prisma": "^6.19.3"
+    "embedded-postgres": "^16.16.0-beta.19"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
-    "dotenv": "^18.0.10"
+    "dotenv": "^18.0.10",
+    "prisma": "^6.19.3"
   }
 }

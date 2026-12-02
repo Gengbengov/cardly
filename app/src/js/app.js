@@ -1,6 +1,6 @@
-import { loadState, applyRemoteState } from "./store.js";
+import { loadState, applyRemoteState, getState } from "./store.js";
 import { toggleStarSet, getSet, getFolders, createFolder } from "./store.js";
-import { clearAuth, fetchRemoteState, getToken, isAuthenticated } from "./api.js";
+import { clearAuth, fetchRemoteState, getToken, isAuthenticated, setStateRevision } from "./api.js";
 import { openModal, toast, esc } from "./util.js";
 import { icon, starIcon } from "./icons.js";
 import { renderHome } from "./views/home.js";
@@ -316,11 +316,30 @@ async function syncAccount() {
   }
 }
 
+function handleStateConflict(event) {
+  const detail = (event && event.detail) || {};
+  try {
+    window.localStorage.setItem(
+      `cardly.conflict.${Date.now()}`,
+      JSON.stringify(getState())
+    );
+  } catch {
+    void 0;
+  }
+  if (detail.state) {
+    applyRemoteState(detail.state);
+    if (Number.isInteger(detail.revision)) setStateRevision(detail.revision);
+  }
+  toast("Данные изменились в другой вкладке или на другом устройстве. Загружена серверная версия, локальная копия сохранена.", "err", 10000);
+  if (typeof window.cardlyRefresh === "function") window.cardlyRefresh();
+}
+
 function init() {
   loadState();
   const year = document.getElementById("year");
   if (year) year.textContent = String(new Date().getFullYear());
   initHeader();
+  window.addEventListener("cardly:state-conflict", handleStateConflict);
   window.cardlyRefresh = () => {
     lastRouteKey = "";
     renderRoute();

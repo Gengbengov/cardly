@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: cardly
+    runtime: node
+    plan: free
+    region: frankfurt
+    rootDir: app
+    buildCommand: npm ci --include=dev && npx prisma generate && npm run build
+    startCommand: npx prisma migrate deploy && node server/index.js
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "1"
+      - key: ENABLE_HSTS
+        value: "1"
+      - key: MAX_STATE_MB
+        value: "5"
+      - key: MAX_SIGNUPS_PER_DAY
+        value: "30"
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: SIGNUP_CODE
+        sync: false

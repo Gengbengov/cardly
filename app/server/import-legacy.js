@@ -61,7 +61,7 @@ async function main() {
           updatedAt
         }
       });
-      await updateUserState(id, entry.state || {});
+      await updateUserState(id, entry.state || {}, 0);
       importedUsers += 1;
     } catch (error) {
       skippedUsers += 1;

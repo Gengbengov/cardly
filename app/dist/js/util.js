@@ -362,10 +362,18 @@ export function avatarColor(seed) {
   return colors[sum % colors.length];
 }
 
-export function randomCode(length = 6) {
+export function randomCode(length = 8) {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  // The alphabet has 32 characters and 256 is divisible by 32, so the modulo
+  // mapping stays uniform.
   let out = "";
-  for (let i = 0; i < length; i += 1) out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  for (let i = 0; i < length; i += 1) out += alphabet[bytes[i] % alphabet.length];
   return out;
 }
 

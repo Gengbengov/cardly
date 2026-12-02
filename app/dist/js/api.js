@@ -5,12 +5,24 @@ const SESSION_KEY = "cardly.session";
 const REQUEST_TIMEOUT_MS = 20000;
 const SAVE_DELAY_MS = 700;
 
+let stateRevision = 0;
+
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, data = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.data = data;
   }
+}
+
+export function getStateRevision() {
+  return stateRevision;
+}
+
+export function setStateRevision(value) {
+  const revision = Number(value);
+  stateRevision = Number.isInteger(revision) && revision >= 0 ? revision : 0;
 }
 
 function storage() {
@@ -51,6 +63,7 @@ export function saveAuth(result) {
   } catch {
     void 0;
   }
+  if (Number.isInteger(result.revision)) setStateRevision(result.revision);
 }
 
 export function clearAuth() {
@@ -60,6 +73,7 @@ export function clearAuth() {
   } catch {
     void 0;
   }
+  setStateRevision(0);
 }
 
 async function request(path, options = {}) {
@@ -97,16 +111,16 @@ async function request(path, options = {}) {
 
   if (!response.ok) {
     if (response.status === 401 && auth) clearAuth();
-    throw new ApiError((data && data.error) || `Request failed (${response.status})`, response.status);
+    throw new ApiError((data && data.error) || `Request failed (${response.status})`, response.status, data);
   }
   return data || {};
 }
 
-export function signup({ name, email, password, website = "", turnstileToken = "" }) {
+export function signup({ name, email, password, website = "", turnstileToken = "", signupCode = "" }) {
   return request("/api/auth/signup", {
     method: "POST",
     auth: false,
-    body: { name, email, password, website, turnstileToken }
+    body: { name, email, password, website, turnstileToken, signupCode }
   });
 }
 
@@ -127,50 +141,98 @@ export async function logout() {
   clearAuth();
 }
 
-export function fetchRemoteState() {
-  return request("/api/state");
+export async function fetchRemoteState() {
+  const data = await request("/api/state");
+  if (Number.isInteger(data.revision)) setStateRevision(data.revision);
+  return data;
 }
 
-export function saveRemoteState(state) {
-  return request("/api/state", { method: "PUT", body: { state } });
+export async function joinClassByCode(code) {
+  const data = await request("/api/classes/join", { method: "POST", body: { code } });
+  if (Number.isInteger(data.revision)) setStateRevision(data.revision);
+  return data;
+}
+
+export async function removeClassMember(classId, memberId) {
+  const data = await request(`/api/classes/${encodeURIComponent(classId)}/members/${encodeURIComponent(memberId)}`, {
+    method: "DELETE"
+  });
+  if (Number.isInteger(data.revision)) setStateRevision(data.revision);
+  return data;
+}
+
+export async function saveRemoteState(state) {
+  const data = await request("/api/state", {
+    method: "PUT",
+    body: { state, revision: stateRevision }
+  });
+  if (Number.isInteger(data.revision)) setStateRevision(data.revision);
+  return data;
 }
 
 let pendingState = null;
 let saveTimer = null;
+let inFlight = null;
+
+function queueFlush(delay = SAVE_DELAY_MS) {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    void flushRemoteSave();
+  }, delay);
+}
 
 export function scheduleRemoteSave(state) {
   if (!isAuthenticated()) return;
   pendingState = state;
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    flushRemoteSave();
-  }, SAVE_DELAY_MS);
+  queueFlush();
 }
 
-export async function flushRemoteSave() {
-  if (!pendingState || !isAuthenticated()) return;
+export function flushRemoteSave() {
+  if (inFlight) return inFlight;
+  if (!pendingState || !isAuthenticated()) return Promise.resolve();
   const state = pendingState;
   pendingState = null;
-  try {
-    await saveRemoteState(state);
-  } catch (error) {
-    if (error && error.status === 401) return;
-    if (error && (error.status === 400 || error.status === 413)) {
-      // Retrying cannot help: the server rejected this data. Tell the user once.
-      toast(error.message, "err", 8000);
-      return;
+
+  const run = (async () => {
+    try {
+      await saveRemoteState(state);
+    } catch (error) {
+      if (error && error.status === 401) return;
+      if (error && error.status === 409) {
+        // Someone else changed the library. Do not replay stale local state;
+        // the app layer keeps a local backup and applies the server copy.
+        pendingState = null;
+        if (saveTimer) {
+          clearTimeout(saveTimer);
+          saveTimer = null;
+        }
+        const data = (error && error.data) || {};
+        if (Number.isInteger(data.revision)) setStateRevision(data.revision);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("cardly:state-conflict", { detail: data }));
+        }
+        return;
+      }
+      if (error && (error.status === 400 || error.status === 413)) {
+        // Retrying cannot help: the server rejected this data. Tell the user once.
+        toast(error.message, "err", 8000);
+        return;
+      }
+      console.warn("Could not save to the server:", error.message);
+      if (!pendingState) {
+        pendingState = state;
+        queueFlush(5000);
+      }
     }
-    console.warn("Could not save to the server:", error.message);
-    if (!pendingState) {
-      pendingState = state;
-      if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        saveTimer = null;
-        flushRemoteSave();
-      }, 5000);
-    }
-  }
+  })();
+
+  inFlight = run;
+  run.finally(() => {
+    if (inFlight === run) inFlight = null;
+    if (pendingState && !saveTimer) queueFlush(SAVE_DELAY_MS);
+  });
+  return run;
 }
 
 if (typeof window !== "undefined") {
@@ -186,7 +248,7 @@ if (typeof window !== "undefined") {
         headers: {
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ state })
+        body: JSON.stringify({ state, revision: stateRevision })
       });
     } catch {
       void 0;

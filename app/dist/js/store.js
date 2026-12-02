@@ -1,6 +1,6 @@
 import { seedSets, seedFolders, seedClasses, seedProgress } from "./data.js";
-import { uid, clamp, toast, stripHtml } from "./util.js";
-import { scheduleRemoteSave } from "./api.js";
+import { uid, clamp, toast, stripHtml, randomCode } from "./util.js";
+import { removeClassMember, scheduleRemoteSave } from "./api.js";
 
 const KEY = "cardly.state.v1";
 
@@ -334,7 +334,7 @@ export function createClass(payload) {
     id: uid("class"),
     name: payload.name || "New class",
     description: payload.description || "",
-    code: payload.code || Math.random().toString(36).slice(2, 8).toUpperCase(),
+    code: payload.code || randomCode(8),
     setIds: payload.setIds || [],
     students: payload.students || []
   };
@@ -372,6 +372,11 @@ export function removeStudent(classId, studentId) {
   if (!cls) return;
   cls.students = cls.students.filter((student) => student.id !== studentId);
   saveState();
+  if (String(studentId).startsWith("member_")) {
+    removeClassMember(classId, studentId).catch(() => {
+      void 0;
+    });
+  }
 }
 
 export function setStudentStatus(classId, studentId, setId, status) {
